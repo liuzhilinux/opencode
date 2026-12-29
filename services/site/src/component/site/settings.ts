@@ -775,7 +775,7 @@ function createSchema() {
     heroText: z.enum(heroTextModes).catch("static"),
     heroInstall: z.enum(heroInstalls).catch("off"),
     // The "New" bar at the top of the home page, level with the logo. ⌘N (Ctrl+N) toggles it there.
-    homeAnnouncement: z.enum(toggles).catch("on"),
+    homeAnnouncement: z.enum(toggles).catch("off"),
     announcementStyle: z.enum(announcementStyles).catch("chip"),
     bannerLabel: z.enum(bannerLabels).catch("badge"),
     providerLogos: z.enum(providerLogoStyles).catch("none"),
@@ -1185,6 +1185,7 @@ if (import.meta.env.DEV && !isServer) {
       consoleSection,
       consoleHeight,
       heroText,
+      announcementStyle,
       stats,
       ossProof,
       avatarLink,

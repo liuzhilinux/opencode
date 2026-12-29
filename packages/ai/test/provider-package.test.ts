@@ -1,15 +1,16 @@
 import { internal } from "../src/api-internal.js"
 import { describe, expect, test } from "bun:test"
+import { Effect } from "effect"
 import { model } from "@opencode/ai/providers/openai"
-import { ai, type LanguageModel } from "../src/effect.js"
+import { ai, type Model } from "../src/effect.js"
 import { Endpoint } from "../src/route/endpoint.js"
 import { inProcessEnv } from "./lib/env.js"
 
 const configuration = (provider: string, message: string) =>
-  expect.objectContaining({ _tag: "ProviderConfiguration", provider, message })
+  expect.objectContaining({ reason: expect.objectContaining({ _tag: "ProviderConfiguration", provider, message }) })
 
 // Making a model checks its settings and reads its base URL; a bad setting throws as a typed error.
-const failure = (make: () => LanguageModel) => {
+const failure = (make: () => Model) => {
   try {
     make()
   } catch (error) {
@@ -323,10 +324,12 @@ describe("provider package entrypoints", () => {
       baseURL: "https://messages.example.test/v1",
     })
     expect(
-      Endpoint.render(internal(selected.api), {
-        request: ai.request({ model: selected, prompt: "Hello" }),
-        body: {},
-      }).toString(),
+      Effect.runSync(
+        Endpoint.render(internal(selected.api), {
+          request: ai.request({ model: selected, prompt: "Hello" }),
+          body: {},
+        }),
+      ).toString(),
     ).toBe("https://messages.example.test/v1/messages")
     expect(selected.options?.http?.headers).toEqual({ "x-application": "opencode" })
     expect(selected.options?.http?.body).toEqual({ metadata: { user_id: "user_1" } })
@@ -387,6 +390,13 @@ describe("provider package entrypoints", () => {
     ).toEqual(configuration("anthropic", "Anthropic apiKey cannot be combined with authToken"))
   })
 
+  test("rejects an authToken that isn't a string when the model is made", async () => {
+    const Anthropic = await import("@opencode/ai/providers/anthropic")
+    expect(await failure(() => loose(Anthropic.model, "claude-sonnet-4-6", { authToken: 123 }))).toEqual(
+      configuration("anthropic", "Anthropic authToken must be a string"),
+    )
+  })
+
   test("maps legacy OpenAI organization and project settings to headers", () => {
     const selected = model("gpt-5", {
       apiKey: "fixture",
@@ -440,10 +450,12 @@ describe("provider package entrypoints", () => {
       query: { "api-version": "2025-01-01-preview" },
     })
     expect(
-      Endpoint.render(internal(deployment.api), {
-        request: ai.request({ model: deployment, prompt: "Hello" }),
-        body: {},
-      }).toString(),
+      Effect.runSync(
+        Endpoint.render(internal(deployment.api), {
+          request: ai.request({ model: deployment, prompt: "Hello" }),
+          body: {},
+        }),
+      ).toString(),
     ).toBe(
       "https://opencode-test.openai.azure.com/openai/deployments/custom-deployment/responses?api-version=2025-01-01-preview",
     )
@@ -638,9 +650,9 @@ describe("provider package entrypoints", () => {
 })
 
 // Package settings arrive from JSON config, so these tests pass values the TypeScript settings types reject.
-const loose = (entrypoint: unknown, modelID: string, settings: Record<string, unknown>): LanguageModel =>
+const loose = (entrypoint: unknown, modelID: string, settings: Record<string, unknown>): Model =>
   // oxlint-disable-next-line no-restricted-globals -- Config JSON reaches package entrypoints untyped.
-  Reflect.apply(entrypoint as (...args: ReadonlyArray<unknown>) => LanguageModel, undefined, [modelID, settings])
+  Reflect.apply(entrypoint as (...args: ReadonlyArray<unknown>) => Model, undefined, [modelID, settings])
 
 const cloudEnv = {
   AWS_REGION: undefined,
@@ -656,10 +668,10 @@ const cloudEnv = {
   GOOGLE_VERTEX_API_KEY: undefined,
 }
 
-const baseURL = (make: () => LanguageModel, env: Record<string, string | undefined> = {}) =>
+const baseURL = (make: () => Model, env: Record<string, string | undefined> = {}) =>
   inProcessEnv({ ...cloudEnv, ...env }, make).api.baseURL
 
-const failureIn = (make: () => LanguageModel, env: Record<string, string | undefined> = {}) =>
+const failureIn = (make: () => Model, env: Record<string, string | undefined> = {}) =>
   inProcessEnv({ ...cloudEnv, ...env }, () => failure(make))
 
 const keys = { accessKeyId: "AKIDEXAMPLE", secretAccessKey: "secret" }
@@ -683,7 +695,9 @@ describe("provider package settings", () => {
     // Core passes AI SDK credentials without a region and relies on AWS_REGION.
     expect(await baseURL(() => converse({ credentials: keys }), { AWS_REGION: "us-west-2" })).toBe(runtime("us-west-2"))
     expect(
-      await baseURL(() => loose(Mantle.model, "openai.gpt-oss-120b", { credentials: keys }), { AWS_REGION: "us-west-2" }),
+      await baseURL(() => loose(Mantle.model, "openai.gpt-oss-120b", { credentials: keys }), {
+        AWS_REGION: "us-west-2",
+      }),
     ).toBe("https://bedrock-mantle.us-west-2.api.aws/v1")
     expect(await baseURL(() => converse({}), { AWS_DEFAULT_REGION: "eu-north-1" })).toBe(runtime("eu-north-1"))
     expect(await baseURL(() => converse({}))).toBe(runtime("us-east-1"))
@@ -714,8 +728,11 @@ describe("provider package settings", () => {
     expect(await baseURL(() => converse({ auth: "bearer" }), { AWS_BEARER_TOKEN_BEDROCK: "token" })).toBe(
       "https://bedrock-runtime.us-east-1.amazonaws.com",
     )
-    // Only an omitted key needs the environment token, so a null key passes the check and signs with SigV4.
-    expect(await baseURL(() => converse({ auth: "bearer", apiKey: null }))).toBe(
+    // A null key from JSON config behaves like an omitted key in both modes.
+    expect(await failureIn(() => converse({ auth: "bearer", apiKey: null }))).toEqual(
+      configuration("amazon-bedrock", "Amazon Bedrock bearer auth requires apiKey"),
+    )
+    expect(await baseURL(() => converse({ auth: "sigv4", apiKey: null }))).toBe(
       "https://bedrock-runtime.us-east-1.amazonaws.com",
     )
     // Settings that are only loosely typed still build: dev never validated their types.
